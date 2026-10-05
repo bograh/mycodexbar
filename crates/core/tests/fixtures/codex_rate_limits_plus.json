@@ -1,0 +1,1 @@
+{"rateLimits":{"limitId":"codex","primary":{"usedPercent":12.5,"windowDurationMins":300,"resetsAt":1793000000},"secondary":{"usedPercent":71,"windowDurationMins":10080,"resetsAt":1793500000},"credits":{"hasCredits":true,"unlimited":false,"balance":42},"futureField":{"x":1}},"rateLimitsByLimitId":null}
