@@ -1,9 +1,10 @@
-use std::process::ExitCode;
+use std::io::{Read, Write};
+use std::process::{Command, ExitCode, Stdio};
 
 use chrono::{Duration, Utc};
 use clap::{Parser, Subcommand};
 use mycodexbar_core::fetch::{CLI_CACHE_MAX_AGE_SECS, fetch_all};
-use mycodexbar_core::{Config, ProviderResult, cache, render};
+use mycodexbar_core::{Config, ProviderResult, cache, claude, render};
 use serde_json::json;
 
 #[derive(Parser)]
@@ -43,7 +44,7 @@ fn main() -> ExitCode {
     match cli.command.unwrap_or(Cmd::Status { json: false, refresh: false }) {
         Cmd::Status { json, refresh } => status(json, refresh),
         Cmd::Waybar { refresh } => waybar(refresh),
-        Cmd::ClaudeStatusline { wrapped: _ } => ExitCode::SUCCESS, // Task 8
+        Cmd::ClaudeStatusline { wrapped } => claude_statusline(&wrapped),
     }
 }
 
@@ -75,4 +76,45 @@ fn waybar(refresh: bool) -> ExitCode {
     let results = collect(refresh);
     println!("{}", render::waybar_json(&results, Utc::now()));
     ExitCode::SUCCESS
+}
+
+/// Must never break Claude Code's statusline: every error is swallowed and we exit 0.
+fn claude_statusline(wrapped: &[String]) -> ExitCode {
+    let mut input = Vec::new();
+    let _ = std::io::stdin().take(1 << 20).read_to_end(&mut input);
+    let now = Utc::now();
+    let snapshot = claude::parse_statusline(&input, now);
+    if let Some(s) = &snapshot {
+        let _ = cache::save(&cache::cache_dir(), s);
+    }
+    let mut out = std::io::stdout();
+    if wrapped.is_empty() {
+        if let Some(s) = &snapshot {
+            let _ = writeln!(out, "{}", render::compact_line(s, now));
+        }
+    } else {
+        let _ = out.write_all(&run_wrapped(wrapped, input));
+    }
+    let _ = out.flush();
+    ExitCode::SUCCESS
+}
+
+/// Runs the user's own statusline command with the same stdin and returns its stdout.
+fn run_wrapped(cmd: &[String], input: Vec<u8>) -> Vec<u8> {
+    let Ok(mut child) = Command::new(&cmd[0])
+        .args(&cmd[1..])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit())
+        .spawn()
+    else {
+        return Vec::new();
+    };
+    if let Some(mut stdin) = child.stdin.take() {
+        // Write on a thread so a command that prints before reading can't deadlock us.
+        std::thread::spawn(move || {
+            let _ = stdin.write_all(&input);
+        });
+    }
+    child.wait_with_output().map(|o| o.stdout).unwrap_or_default()
 }

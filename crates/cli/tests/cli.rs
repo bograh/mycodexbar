@@ -114,3 +114,50 @@ fn status_fails_when_no_provider_has_data() {
     assert_eq!(env.run(&["status"], b"").status.code(), Some(1));
     assert_eq!(env.run(&["waybar"], b"").status.code(), Some(0));
 }
+
+const PAYLOAD: &[u8] = include_bytes!("../../core/tests/fixtures/claude_statusline.json");
+
+#[test]
+fn bridge_saves_snapshot_and_prints_compact_line() {
+    let env = Env::new("/nonexistent/codex");
+    let out = env.run(&["claude-statusline"], PAYLOAD);
+    assert!(out.status.success());
+    assert_eq!(stdout(&out).trim_end(), "5h 42% · W 15%");
+    let saved: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(env.cache().join("claude.json")).unwrap()).unwrap();
+    assert_eq!(saved["windows"][0]["used_percent"], 42.4);
+    // and the status command now shows Claude
+    assert!(stdout(&env.run(&["status"], b"")).contains("Claude"));
+}
+
+#[test]
+fn bridge_without_rate_limits_keeps_old_snapshot() {
+    let env = Env::new("/nonexistent/codex");
+    env.run(&["claude-statusline"], PAYLOAD);
+    let out = env.run(&["claude-statusline"], br#"{"model":{"id":"x"}}"#);
+    assert!(out.status.success());
+    assert_eq!(stdout(&out), "");
+    assert!(env.cache().join("claude.json").exists());
+}
+
+#[test]
+fn bridge_passes_stdin_to_wrapped_command() {
+    let env = Env::new("/nonexistent/codex");
+    let out = env.run(&["claude-statusline", "--", "cat"], PAYLOAD);
+    assert!(out.status.success());
+    assert_eq!(out.stdout, PAYLOAD);
+    assert!(env.cache().join("claude.json").exists());
+}
+
+#[test]
+fn bridge_never_fails() {
+    let env = Env::new("/nonexistent/codex");
+    for args in [
+        vec!["claude-statusline", "--", "false"],
+        vec!["claude-statusline", "--", "/nonexistent/statusline"],
+        vec!["claude-statusline"],
+    ] {
+        let out = env.run(&args, b"garbage");
+        assert_eq!(out.status.code(), Some(0), "{args:?}");
+    }
+}
