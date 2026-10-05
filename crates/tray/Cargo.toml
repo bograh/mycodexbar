@@ -1,0 +1,10 @@
+[package]
+name = "mycodexbar-tray"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+mycodexbar-core.workspace = true
+chrono.workspace = true
+ksni.workspace = true
