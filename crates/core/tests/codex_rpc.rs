@@ -1,4 +1,5 @@
 use std::path::PathBuf;
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use mycodexbar_core::codex::{CodexAppServer, Timeouts};
@@ -11,12 +12,30 @@ fn fake_codex() -> String {
         .into_owned()
 }
 
-/// Runs the fake server in the given mode via a tiny wrapper script, so the mode env var
-/// is scoped to that child process (tests run in parallel threads).
+const MODES: [&str; 5] = ["ok", "hang", "error", "noisy", "logged_out"];
+
+/// Writes one wrapper script per mode, all before any test spawns a child. Writing an
+/// executable while another thread forks can leak the write fd into that child and make
+/// exec fail with ETXTBSY ("Text file busy").
+fn wrappers() -> &'static PathBuf {
+    static DIR: OnceLock<PathBuf> = OnceLock::new();
+    DIR.get_or_init(|| {
+        let dir = std::env::temp_dir().join(format!("mycodexbar-fake-codex-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for mode in MODES {
+            let path = dir.join(format!("{mode}.sh"));
+            std::fs::write(&path, format!("#!/bin/sh\nFAKE_CODEX_MODE={mode} exec {} \"$@\"\n", fake_codex()))
+                .unwrap();
+            std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        }
+        dir
+    })
+}
+
+/// Runs the fake server in the given mode; the mode env var is scoped to that child.
 fn source(mode: &str) -> CodexAppServer {
-    let wrapper = std::env::temp_dir().join(format!("fake-codex-{mode}-{}.sh", std::process::id()));
-    std::fs::write(&wrapper, format!("#!/bin/sh\nFAKE_CODEX_MODE={mode} exec {} \"$@\"\n", fake_codex())).unwrap();
-    std::fs::set_permissions(&wrapper, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    assert!(MODES.contains(&mode), "unknown fake mode {mode}");
+    let wrapper = wrappers().join(format!("{mode}.sh"));
     let mut s = CodexAppServer::new(wrapper.to_string_lossy());
     s.timeouts = Timeouts {
         init: Duration::from_millis(1500),
